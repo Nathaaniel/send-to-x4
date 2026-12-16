@@ -258,7 +258,10 @@ ${indent}</navPoint>\n`;
     const langAttr = this.escapeXml(lang || 'en');
 
     // Source footer: scannable QR of the article URL (you can't tap links on the X4)
-    const qr = url ? this.qrSvg(url) : '';
+    // Prefer the embedded PNG: the X4 can't draw inline SVG
+    const qr = data.qrHref
+      ? `<img class="qr" src="${data.qrHref}" alt="QR code linking to the article" />`
+      : (url ? this.qrSvg(url) : '');
     const sourceFooter = url
       ? `<div class="source-footer">
     ${qr}

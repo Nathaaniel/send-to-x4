@@ -64,6 +64,17 @@ const EpubBuilder = {
         const toc = EpubTemplates.buildToc(body);
         body = toc.body;
 
+        // --- Source QR ----------------------------------------------------
+        // Links can't be tapped on the X4, so the footer carries a scannable QR.
+        let qrHref = null;
+        const sourceUrl = article.url || article.sourceUrl;
+        const qrPng = hasImageUtils ? await ImageUtils.renderQrPng(sourceUrl) : null;
+        if (qrPng) {
+            qrHref = 'images/qr.png';
+            zip.file('OEBPS/' + qrHref, qrPng);
+            images.push({ id: 'qr', href: qrHref, mediaType: 'image/png' });
+        }
+
         const metadata = {
             title: article.title,
             author: article.author,
@@ -86,7 +97,7 @@ const EpubBuilder = {
         zip.file('OEBPS/toc.ncx', EpubTemplates.tocNcx(metadata));
 
         // Add content.xhtml (pass full article with rewritten body)
-        zip.file('OEBPS/content.xhtml', EpubTemplates.contentXhtml({ ...article, body }));
+        zip.file('OEBPS/content.xhtml', EpubTemplates.contentXhtml({ ...article, body, qrHref }));
 
         // Generate the EPUB as a Blob
         const epubBlob = await zip.generateAsync({

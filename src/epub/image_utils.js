@@ -267,6 +267,40 @@ const ImageUtils = {
         }
     },
 
+    /**
+     * Render a QR code for a URL as a PNG. CrossPoint can't draw inline SVG, so the
+     * code has to be a real image. Modules are whole pixels so it stays crisp at the
+     * native size the X4 draws it at (~170-200px).
+     * @returns {Promise<Blob|null>}
+     */
+    async renderQrPng(url) {
+        if (typeof qrcode === 'undefined' || !url || !this.canProcess()) return null;
+        try {
+            const qr = qrcode(0, 'L'); // type 0 = auto-pick smallest version
+            qr.addData(url);
+            qr.make();
+            const count = qr.getModuleCount();
+            const margin = 4; // quiet zone, in modules
+            const scale = Math.max(2, Math.floor(200 / (count + margin * 2)));
+            const size = (count + margin * 2) * scale;
+
+            const canvas = new OffscreenCanvas(size, size);
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, size, size);
+            ctx.fillStyle = '#000000';
+            for (let r = 0; r < count; r++) {
+                for (let c = 0; c < count; c++) {
+                    if (qr.isDark(r, c)) ctx.fillRect((c + margin) * scale, (r + margin) * scale, scale, scale);
+                }
+            }
+            return await canvas.convertToBlob({ type: 'image/png' });
+        } catch (e) {
+            console.warn('[ImageUtils] QR rendering failed:', e.message);
+            return null;
+        }
+    },
+
     /** Fetch + shape a remote image into a portrait cover. Returns null on failure. */
     async prepareRemoteCover(url, meta = {}) {
         try {
