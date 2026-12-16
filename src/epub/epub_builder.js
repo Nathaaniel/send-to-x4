@@ -20,12 +20,17 @@ const EpubBuilder = {
         const uuid = this.generateUuid();
         const hasImageUtils = typeof ImageUtils !== 'undefined';
 
+        // mimetype must be the first entry in the archive (and uncompressed)
+        zip.file('mimetype', EpubTemplates.mimetype, { compression: 'STORE' });
+
         // --- Cover image ---------------------------------------------------
         let coverMediaType = null;
         let coverHref = null;
         if (hasImageUtils && article.coverUrl) {
             console.log('[EpubBuilder] Fetching cover:', article.coverUrl);
-            const cover = await ImageUtils.prepareRemoteCover(article.coverUrl);
+            let site = '';
+            try { site = new URL(article.sourceUrl).hostname.replace(/^www\./, ''); } catch (e) { /* no source */ }
+            const cover = await ImageUtils.prepareRemoteCover(article.coverUrl, { title: article.title, site });
             if (cover) {
                 coverHref = 'images/cover.' + cover.ext;
                 coverMediaType = cover.mediaType;
@@ -70,9 +75,6 @@ const EpubBuilder = {
             images,
             headings: toc.headings
         };
-
-        // Add mimetype file (must be first and uncompressed)
-        zip.file('mimetype', EpubTemplates.mimetype, { compression: 'STORE' });
 
         // Add container.xml in META-INF
         zip.file('META-INF/container.xml', EpubTemplates.containerXml);

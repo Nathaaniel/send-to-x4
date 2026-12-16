@@ -29,35 +29,103 @@ export function extractArticle() {
             return null;
         };
 
-        // Normalize <img> tags in extracted HTML: resolve lazy-loaded sources to a
-        // real absolute src, drop tracking pixels, and strip noisy attributes so the
-        // background service worker can fetch + embed them reliably.
+        // Pick the best candidate from a srcset: the smallest one at least ~800px
+        // wide (the background downscales it to the X4's 480px screen), else the largest.
+        const bestFromSrcset = (srcset) => {
+            if (!srcset) return null;
+            const cands = srcset.split(/,\s+(?=\S)/).map(part => {
+                const [url, desc = ''] = part.trim().split(/\s+/);
+                const n = parseFloat(desc) || 0;
+                // "2x" density descriptors: approximate width from a ~400px CSS slot
+                return { url, w: /x$/i.test(desc) ? n * 400 : /w$/i.test(desc) ? n : 1 };
+            }).filter(c => c.url && !c.url.startsWith('data:'));
+            if (!cands.length) return null;
+            cands.sort((a, b) => a.w - b.w);
+            return (cands.find(c => c.w >= 800) || cands[cands.length - 1]).url;
+        };
+
+        // A src that is only a stand-in until lazy-loading swaps in the real image.
+        const isPlaceholder = (src) => !src || src.startsWith('data:') ||
+            /(^|[/_.-])(placeholder|spacer|blank|1x1)([/_.-]|$)/i.test(src);
+
+        // Author photos, site logos and icons that Readability keeps alongside content.
+        const isChrome = (img) => {
+            const file = (img.getAttribute('src') || '').split('?')[0].split('/').pop();
+            const sig = [img.getAttribute('class'), img.parentElement && img.parentElement.getAttribute('class'), file].join(' ');
+            return /(^|[^a-z])(avatar|author|byline|headshot|gravatar|logo|icon|emoji|badge)([^a-z]|$)/i.test(sig);
+        };
+
+        // Normalize <img> tags in extracted HTML: resolve lazy-loaded and responsive
+        // sources to the best real absolute src, drop tracking pixels, avatars and logos,
+        // and strip noisy attributes so the background can fetch + embed them reliably.
         const normalizeImages = (html) => {
             try {
                 const doc = new DOMParser().parseFromString(html, 'text/html');
                 doc.querySelectorAll('img').forEach(img => {
-                    let src = img.getAttribute('src') || img.getAttribute('data-src') ||
-                        img.getAttribute('data-original') || img.getAttribute('data-lazy-src') || '';
-                    if (!src) {
-                        const ss = img.getAttribute('srcset') || img.getAttribute('data-srcset');
-                        if (ss) src = ss.split(',')[0].trim().split(/\s+/)[0];
+                    const attr = n => img.getAttribute(n);
+                    const picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+                    const sourceSets = picture
+                        ? Array.from(picture.querySelectorAll('source')).map(s => s.getAttribute('srcset') || s.getAttribute('data-srcset'))
+                        : [];
+                    const lazy = attr('data-src') || attr('data-original') || attr('data-lazy-src') ||
+                        attr('data-url') || attr('data-hi-res-src');
+
+                    let src = bestFromSrcset(attr('srcset')) || bestFromSrcset(attr('data-srcset')) ||
+                        sourceSets.map(bestFromSrcset).find(Boolean) ||
+                        (isPlaceholder(lazy) ? null : lazy) ||
+                        (isPlaceholder(attr('src')) ? null : attr('src'));
+                    if (!src && /^data:image\//.test(attr('src') || '') && attr('src').length > 2000) {
+                        src = attr('src'); // a real inline image, not a placeholder
                     }
-                    if (!src) { img.remove(); return; }
-                    // Drop tiny tracking pixels declared via width/height attributes
-                    const w = parseInt(img.getAttribute('width') || '0', 10);
-                    const h = parseInt(img.getAttribute('height') || '0', 10);
-                    if ((w && w <= 2) || (h && h <= 2)) { img.remove(); return; }
+                    if (!src || isChrome(img)) { img.remove(); return; }
+
+                    // Drop tracking pixels and icons declared via width/height attributes
+                    const w = parseInt(attr('width') || '0', 10);
+                    const h = parseInt(attr('height') || '0', 10);
+                    if ((w && w < 100 && h && h < 100) || (w && w <= 2) || (h && h <= 2)) { img.remove(); return; }
+
                     try { src = new URL(src, window.location.href).href; } catch (e) { /* keep as-is */ }
-                    const alt = img.getAttribute('alt') || '';
+                    const alt = attr('alt') || '';
                     Array.from(img.attributes).forEach(a => img.removeAttribute(a.name));
                     img.setAttribute('src', src);
                     if (alt) img.setAttribute('alt', alt);
                 });
+                // <source> elements are useless offline and would point at remote URLs.
+                doc.querySelectorAll('picture source').forEach(s => s.remove());
                 return doc.body.innerHTML;
             } catch (e) {
                 console.warn('[X4] normalizeImages failed:', e);
                 return html;
             }
+        };
+
+        // The hero photo shown near the top of the page: the largest wide image in
+        // the first ~1.5 screens. Preferred over og:image, which is often a social
+        // card with a logo stamped on it.
+        const findHeroImage = () => {
+            let best = null, bestArea = 0;
+            document.querySelectorAll('img').forEach(img => {
+                const r = img.getBoundingClientRect();
+                const top = r.top + window.scrollY;
+                if (r.width < 400 || r.height < 150 || top > 1400 || isChrome(img)) return;
+                if (r.width * r.height > bestArea) { best = img; bestArea = r.width * r.height; }
+            });
+            if (!best) return null;
+            const src = bestFromSrcset(best.getAttribute('srcset')) || best.currentSrc || best.src;
+            return src && !isPlaceholder(src) ? { src, alt: best.getAttribute('alt') || '' } : null;
+        };
+
+        // Readability often leaves out the lead photo (it sits in the page header,
+        // above the article text). When the extracted body has no images at all,
+        // put the hero photo (or the og:image) back at the top so it isn't text-only.
+        const withLeadImage = (html, coverUrl) => {
+            if (/<img\b/i.test(html)) return html;
+            const lead = findHeroImage() || (coverUrl && { src: coverUrl, alt: '' });
+            if (!lead) return html;
+            const esc = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+            let src = lead.src;
+            try { src = new URL(src, window.location.href).href; } catch (e) { /* keep as-is */ }
+            return `<figure><img src="${esc(src)}" alt="${esc(lead.alt)}" /></figure>\n${html}`;
         };
 
         // Remove leftover clutter Readability sometimes keeps: newsletter/share/
@@ -157,7 +225,8 @@ export function extractArticle() {
 
                         // Extract Images
                         const photoEls = tweet.querySelectorAll('[data-testid="tweetPhoto"] img');
-                        const photoUrls = Array.from(photoEls).map(img => img.src);
+                        // Thread photos load as small thumbnails; ask X for the 1200px version
+                        const photoUrls = Array.from(photoEls).map(img => img.src.replace(/([?&]name=)[^&]+/, '$1medium'));
 
                         // Title logic
                         // For Articles, prefer the explicit article title
@@ -242,6 +311,7 @@ export function extractArticle() {
         let body = '';
         let textContent = '';
         let wordCount = 0;
+        let coverUrl = null;
 
         if (hasReadability) {
             // Use Readability
@@ -252,7 +322,8 @@ export function extractArticle() {
             if (article && article.textContent && article.textContent.length >= 400) {
                 title = cleanTitle(article.title || document.title);
                 author = article.byline || article.siteName || '';
-                body = normalizeImages(stripJunk(article.content));
+                coverUrl = getMetaCover();
+                body = withLeadImage(normalizeImages(stripJunk(article.content)), coverUrl);
                 textContent = article.textContent;
                 wordCount = textContent.split(/\s+/).length;
 
@@ -281,7 +352,7 @@ export function extractArticle() {
                         title,
                         author,
                         date,
-                        coverUrl: getMetaCover(),
+                        coverUrl,
                         lang: getDocLang(),
                         wordCount,
                         body,
@@ -323,7 +394,8 @@ export function extractArticle() {
 
         // Create simple HTML body
         const paragraphs = textContent.split(/\n\n+/).filter(p => p.trim().length > 0);
-        body = paragraphs.map(p => `<p>${p.trim().replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`).join('\n');
+        coverUrl = getMetaCover();
+        body = withLeadImage(paragraphs.map(p => `<p>${p.trim().replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`).join('\n'), coverUrl);
 
         return {
             success: true,
@@ -331,7 +403,7 @@ export function extractArticle() {
                 title: cleanTitle(title),
                 author,
                 date,
-                coverUrl: getMetaCover(),
+                coverUrl,
                 lang: getDocLang(),
                 wordCount,
                 body,

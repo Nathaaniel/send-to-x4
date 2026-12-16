@@ -6,22 +6,33 @@ optimized for the Xteink X4's 480×800 e-ink screen.
 ## What it does
 
 - **Cover image** — taken from the page's `og:image` / `twitter:image` meta tags
-  (or the first photo of an X/Twitter thread). It is shaped into a **portrait
-  480×800 (3:5) cover** that matches the X4 screen: scaled to *fill* the frame and
-  **center-cropped** (object-fit: cover), then grayscale + JPEG. So the X4 library
-  shows a proper full-frame thumbnail instead of a letterboxed banner.
+  (or the first photo of an X/Twitter thread) and made into a **portrait 480×800
+  (3:5) cover** that matches the X4 screen. Portrait images fill the frame.
+  Landscape images (almost every `og:image`) are *not* cropped: the whole picture
+  spans the top of the cover with the article title and site set underneath, so
+  the library thumbnail and sleep screen show the full image.
 - **Inline images** — every `<img>` in the extracted article is:
-  1. **downloaded** (in the background service worker, which has the `<all_urls>`
-     host permission, so cross-origin images are allowed),
-  2. **optimized** for e-ink — converted to **grayscale** (with a slight gamma lift
-     so photos aren't muddy) and **downscaled** to a max of 800px on the longest
-     side, re-encoded as JPEG (quality 0.7),
-  3. **embedded** inside the EPUB (`OEBPS/images/imgN.jpg`),
-  4. **rewritten** so the article references the local copy instead of a remote URL.
+  1. **resolved to its best source** — the largest useful `srcset` / `<picture>`
+     candidate (≥800px wide where available), or the real URL behind lazy-load
+     placeholders (`data-src`, `data-original`, …),
+  2. **filtered** — avatars, logos, icons, tracking pixels and repeats of the same
+     image are dropped,
+  3. **downloaded** in the background (4 at a time; `<all_urls>` host permission
+     allows cross-origin fetches),
+  4. **optimized** for e-ink — **grayscale** (with a slight gamma lift so photos
+     aren't muddy), **fitted to 480×800** and re-encoded as baseline JPEG,
+  5. **embedded** inside the EPUB (`OEBPS/images/imgN.jpg`) and the tag
+     **rewritten** to the local copy.
 
-  Without step 3–4 the images would only be remote `<img src="https://…">` links,
-  which never load on an offline e-reader. Duplicate URLs are stored once, and
-  failed/oversized/tracking-pixel images are skipped.
+  Why 480px: CrossPoint never upscales and shrinks larger images on the device
+  with nearest-neighbour sampling, which looks jagged. An image that already fits
+  the screen is drawn 1:1. Only JPEG, PNG and GIF decode on the X4, so an image
+  that can't be re-encoded (e.g. SVG) is embedded only if it's already one of
+  those, otherwise dropped.
+
+- **Lead image** — Readability often leaves out the hero photo at the top of the
+  page. If the extracted article has no images at all, the largest image near the
+  top of the page (or else the `og:image`) is put back above the text.
 
 ## Where the code lives
 
@@ -41,10 +52,14 @@ Edit `ImageUtils.config` in `src/epub/image_utils.js`:
 config: {
     grayscale: true,          // set false to keep colour (the X4 renders grey anyway)
     grayscaleGamma: 0.85,     // <1 lightens midtones (keeps pure black/white); 1 = no change
-    maxDimension: 800,        // longest side in px for inline images; X4 panel is 480×800
-    coverSize: { width: 480, height: 800 }, // portrait cover frame, 3:5 (crop-to-fill)
-    jpegQuality: 0.7,         // 0–1; lower = smaller files
+    maxWidth: 480,            // px; X4 screen width in portrait (the device never upscales)
+    maxHeight: 800,           // px; one full screen
+    minSide: 32,              // drop images thinner than this (dividers, spacers)
+    minLongSide: 120,         // drop images smaller than this both ways (avatars, icons)
+    coverSize: { width: 480, height: 800 }, // portrait cover frame, 3:5
+    jpegQuality: 0.75,        // 0–1; lower = smaller files
     maxImages: 50,            // safety cap per article
+    concurrency: 4,           // parallel downloads
     fetchTimeoutMs: 15000
 }
 ```
@@ -52,7 +67,7 @@ config: {
 - **Lighter images:** lower `grayscaleGamma` further (e.g. `0.8` or `0.75`) for a
   brighter look; raise toward `1` to keep them as-is.
 - **Cover shape:** change `coverSize` (e.g. `{ width: 533, height: 800 }` for a 2:3
-  cover). The image is always scaled to fill and center-cropped to that frame.
+  cover).
 
 ## Important: download timing & WiFi
 
@@ -61,7 +76,9 @@ extension must switch you to the X4 WiFi hotspot to upload, **stay on internet W
 until the EPUB is built** — i.e. press **Send** while still online. The build (with
 image downloads) happens first, then the upload step uses the X4 hotspot. If an
 image can't be fetched (paywalled, hotlink-protected, already offline) it's simply
-skipped and the rest of the article still sends.
+skipped and the rest of the article still sends. If the first few downloads all
+fail, the extension assumes you're already offline and skips the rest straight
+away instead of waiting for each one to time out.
 
 ## How to load this fork
 
