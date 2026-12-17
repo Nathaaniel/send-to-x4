@@ -98,27 +98,68 @@ ${imageItems}
   },
 
   /**
-   * Flatten <a> tags to their inner content (drop the link, keep text/children).
-   * Inline links are dead weight on the X4, so we strip them everywhere.
+   * Replace links with numbered endnotes. Links can't be opened on the X4, so
+   * each link to another site gets a superscript number that jumps (as an
+   * in-book footnote link, which CrossPoint can follow) to a "Links" list at the
+   * end giving the link text and a short form of its address. All other anchors
+   * are unwrapped, keeping their text.
    * @param {string} html
+   * @param {string} sourceUrl - article URL; links back to the same site get no note
+   * @returns {{ body: string, count: number }}
    */
-  flattenLinks(html) {
-    if (!html) return html;
+  linksToEndnotes(html, sourceUrl) {
+    if (!html) return { body: html, count: 0 };
+
+    let articleHost = '';
+    try { articleHost = new URL(sourceUrl).hostname.replace(/^www\./, ''); } catch (e) { /* no source */ }
+
+    const notes = [];
+    const byUrl = new Map();
+    const shortUrl = (u) => {
+      const s = u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/$/, '');
+      return s.length > 48 ? s.slice(0, 47) + '…' : s;
+    };
+
     let out = html, prev;
-    // Loop to unwrap any (rare) nested anchors as well.
+    // Innermost anchors first, so nested ones are unwrapped too.
     do {
       prev = out;
-      out = out.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, '$1');
+      out = out.replace(/<a\b([^>]*)>((?:(?!<a\b)[\s\S])*?)<\/a>/gi, (full, attrs, inner) => {
+        const m = attrs.match(/\shref\s*=\s*("([^"]*)"|'([^']*)')/i);
+        const text = this.decodeBasicEntities(inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+        let url = null;
+        try { url = m && new URL(this.decodeBasicEntities(m[2] !== undefined ? m[2] : m[3])); } catch (e) { /* relative or invalid */ }
+
+        // Only links to other sites are worth a note; same-site navigation,
+        // in-page anchors and image-only links are just unwrapped.
+        if (!url || !/^https?:$/.test(url.protocol) || !text ||
+            url.hostname.replace(/^www\./, '') === articleHost) {
+          return inner;
+        }
+
+        const key = url.href.replace(/#.*$/, '');
+        let n = byUrl.get(key);
+        if (!n) {
+          n = notes.length + 1;
+          byUrl.set(key, n);
+          notes.push({ n, text: text.length > 80 ? text.slice(0, 79) + '…' : text, url: shortUrl(url) });
+        }
+        return `${inner}@@X4NOTE${n}@@`;
+      });
     } while (out !== prev);
-    return out;
+    out = out.replace(/@@X4NOTE(\d+)@@/g, '<a href="#note-$1" class="noteref"><sup>$1</sup></a>');
+
+    if (!notes.length) return { body: out, count: 0 };
+
+    const items = notes.map(note =>
+      `<li id="note-${note.n}"><span class="note-text">${this.escapeXml(note.text)}</span><br />` +
+      `<span class="note-url">${this.escapeXml(note.url)}</span></li>`).join('\n');
+    return {
+      body: `${out}\n<h2>Links</h2>\n<ol class="endnotes">\n${items}\n</ol>`,
+      count: notes.length
+    };
   },
 
-  /**
-   * Scan the body for <h1>-<h3> headings, give each a stable id, and return the
-   * (possibly modified) body plus a flat heading list used to build the TOC.
-   * @param {string} body
-   * @returns {{ body: string, headings: Array<{id:string,text:string,level:number}> }}
-   */
   buildToc(body) {
     if (!body) return { body: '', headings: [] };
     const headings = [];
@@ -377,6 +418,20 @@ ${indent}</navPoint>\n`;
       word-break: break-all;
       margin: 0.5em 0 0;
     }
+    .noteref {
+      text-decoration: none;
+    }
+    .endnotes {
+      font-size: 0.8em;
+      padding-left: 1.5em;
+    }
+    .endnotes li {
+      margin: 0.5em 0;
+    }
+    .note-url {
+      color: #666;
+      font-size: 0.9em;
+    }
   </style>
 </head>
 <body>
@@ -428,6 +483,32 @@ ${indent}</navPoint>\n`;
 
     // Replace with self-closing version
     // Also ensures we don't double-close if the regex is too greedy, but (?<!/) handles the check.
-    return html.replace(pattern, '<$1$2 />');
+    return this.numericEntities(html.replace(pattern, '<$1$2 />'));
+  },
+
+  /**
+   * XML only knows &amp; &lt; &gt; &quot; &apos;. HTML's named entities (the
+   * browser serializes non-breaking spaces as &nbsp;) make the XHTML invalid
+   * for strict readers, so convert them to numeric references. Unknown names
+   * are escaped so they show as text instead of breaking the document.
+   * @param {string} html
+   */
+  numericEntities(html) {
+    const named = {
+      nbsp: 160, shy: 173, ensp: 8194, emsp: 8195, thinsp: 8201, zwnj: 8204, zwj: 8205,
+      lrm: 8206, rlm: 8207, ndash: 8211, mdash: 8212, lsquo: 8216, rsquo: 8217,
+      sbquo: 8218, ldquo: 8220, rdquo: 8221, bdquo: 8222, dagger: 8224, Dagger: 8225,
+      bull: 8226, hellip: 8230, prime: 8242, Prime: 8243, lsaquo: 8249, rsaquo: 8250,
+      laquo: 171, raquo: 187, copy: 169, reg: 174, trade: 8482, deg: 176, plusmn: 177,
+      times: 215, divide: 247, middot: 183, para: 182, sect: 167, cent: 162, pound: 163,
+      euro: 8364, yen: 165, frac12: 189, frac14: 188, frac34: 190, sup1: 185, sup2: 178,
+      sup3: 179, micro: 181, iexcl: 161, iquest: 191, larr: 8592, rarr: 8594, uarr: 8593,
+      darr: 8595, harr: 8596, minus: 8722, le: 8804, ge: 8805, ne: 8800, asymp: 8776,
+      infin: 8734
+    };
+    return html.replace(/&([a-zA-Z][a-zA-Z0-9]*);/g, (m, name) => {
+      if (/^(amp|lt|gt|quot|apos)$/.test(name)) return m;
+      return named[name] !== undefined ? `&#${named[name]};` : `&amp;${name};`;
+    });
   }
 };

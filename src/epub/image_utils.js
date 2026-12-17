@@ -82,18 +82,77 @@ const ImageUtils = {
         return { blob, mediaType, ext };
     },
 
-    /** Fetch a URL (http/https/data:) and return its Blob, or throw. */
+    /**
+     * Fetch a URL (http/https/data:) and return its Blob, or throw.
+     * Cookies are left out unless the server refuses the image (401/403), in which
+     * case it's retried with them, as the page itself would have loaded it.
+     */
     async fetchBlob(url) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), this.config.fetchTimeoutMs);
+        const attempt = async (credentials) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), this.config.fetchTimeoutMs);
+            try {
+                return await fetch(url, { signal: controller.signal, credentials });
+            } finally {
+                clearTimeout(timer);
+            }
+        };
+
+        let resp = await attempt('omit');
+        if (resp.status === 401 || resp.status === 403) resp = await attempt('include');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const blob = await resp.blob();
+        if (!blob || blob.size === 0) throw new Error('empty body');
+        return blob;
+    },
+
+    REFERER_RULE_ID: 4201,
+
+    /**
+     * Run a task with the article's site sent as the Referer on this extension's
+     * own requests. Background fetches carry no Referer, so image hosts with
+     * hotlink protection refuse them; a browser showing the page would send its
+     * origin, so that's what is sent here (origin only, never the full URL).
+     * Needs declarativeNetRequest; without it the task just runs as before.
+     * @param {string} pageUrl
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     * @template T
+     */
+    async withReferer(pageUrl, task) {
+        const api = (typeof browser !== 'undefined' && browser.declarativeNetRequest) ? browser
+            : (typeof chrome !== 'undefined' ? chrome : null);
+        const dnr = api && api.declarativeNetRequest;
+        let origin = null;
+        try { origin = new URL(pageUrl).origin; } catch (e) { /* no page URL */ }
+        if (!dnr || !dnr.updateSessionRules || !origin || origin === 'null') return task();
+
+        const id = this.REFERER_RULE_ID;
         try {
-            const resp = await fetch(url, { signal: controller.signal, credentials: 'omit' });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const blob = await resp.blob();
-            if (!blob || blob.size === 0) throw new Error('empty body');
-            return blob;
+            await dnr.updateSessionRules({
+                removeRuleIds: [id],
+                addRules: [{
+                    id,
+                    priority: 1,
+                    action: {
+                        type: 'modifyHeaders',
+                        requestHeaders: [{ header: 'referer', operation: 'set', value: origin + '/' }]
+                    },
+                    condition: {
+                        initiatorDomains: [new URL(api.runtime.getURL('')).host],
+                        resourceTypes: ['xmlhttprequest', 'image', 'other']
+                    }
+                }]
+            });
+        } catch (e) {
+            console.warn('[ImageUtils] could not set Referer rule:', e.message);
+            return task();
+        }
+
+        try {
+            return await task();
         } finally {
-            clearTimeout(timer);
+            await dnr.updateSessionRules({ removeRuleIds: [id] }).catch(() => {});
         }
     },
 

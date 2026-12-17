@@ -104,10 +104,13 @@ export function extractArticle() {
         // card with a logo stamped on it.
         const findHeroImage = () => {
             let best = null, bestArea = 0;
+            // "Wide" relative to the screen, so phone layouts (~400px) qualify too
+            const minWidth = Math.min(400, window.innerWidth * 0.8);
+            const maxTop = Math.max(1400, window.innerHeight * 1.5);
             document.querySelectorAll('img').forEach(img => {
                 const r = img.getBoundingClientRect();
                 const top = r.top + window.scrollY;
-                if (r.width < 400 || r.height < 150 || top > 1400 || isChrome(img)) return;
+                if (r.width < minWidth || r.height < 150 || top > maxTop || isChrome(img)) return;
                 if (r.width * r.height > bestArea) { best = img; bestArea = r.width * r.height; }
             });
             if (!best) return null;
@@ -316,6 +319,10 @@ export function extractArticle() {
         if (hasReadability) {
             // Use Readability
             const docClone = document.cloneNode(true);
+            // Mobile sites (Wikipedia on Android, for one) collapse article sections
+            // with hidden="until-found". Readability skips hidden elements, which would
+            // send only the intro, so reveal them in the clone.
+            docClone.querySelectorAll('[hidden="until-found"]').forEach(el => el.removeAttribute('hidden'));
             const reader = new Readability(docClone);
             const article = reader.parse();
 

@@ -18,7 +18,10 @@ optimized for the Xteink X4's 480×800 e-ink screen.
   2. **filtered** — avatars, logos, icons, tracking pixels and repeats of the same
      image are dropped,
   3. **downloaded** in the background (4 at a time; `<all_urls>` host permission
-     allows cross-origin fetches),
+     allows cross-origin fetches). The article's site is sent as the `Referer`
+     (origin only, via a temporary `declarativeNetRequest` rule) so hosts with
+     hotlink protection serve the image, and a 401/403 is retried with your
+     cookies, the way the page itself loaded it,
   4. **optimized** for e-ink — **grayscale** (with a slight gamma lift so photos
      aren't muddy), **fitted to 480×800** and re-encoded as baseline JPEG,
   5. **embedded** inside the EPUB (`OEBPS/images/imgN.jpg`) and the tag

@@ -92,13 +92,17 @@ const Sanitizer = {
      * @returns {string}
      */
     sanitizeFilename(text, maxLength = 80) {
-        if (!text) return 'untitled';
-        return text
-            .replace(/[\/\\:*?"<>|]/g, '') // Remove illegal filename chars
-            .replace(/\s+/g, ' ')           // Normalize whitespace
-            .replace(/[\u{1F300}-\u{1F9FF}]/gu, '') // Remove emojis
+        if (!text) return '';
+        return String(text)
+            .replace(/[\u0000-\u001F\u007F]/g, ' ')      // control characters
+            .replace(/[\/\\:*?"<>|]/g, '')              // reserved characters
+            .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '') // emoji & symbols
+            .replace(/\s+/g, ' ')
             .trim()
-            .substring(0, maxLength) || 'untitled';
+            .substring(0, maxLength)
+            .replace(/^[.\s]+/, '')                     // no leading dot or space
+            .replace(/[.\s]+$/, '')                     // no trailing dot or space
+            .trim();
     },
 
     /**
