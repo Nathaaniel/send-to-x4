@@ -3,7 +3,9 @@
  * This function is stringified and injected into the page, so it must be self-contained.
  */
 // Note: This function is stringified, so no imports allowed!
-export function extractArticle() {
+// It's async: it may tap "Continue reading" buttons and wait for the text to load.
+// scripting.executeScript resolves the returned promise.
+export async function extractArticle() {
     try {
         console.log('[X4] Extracting article...');
         const hostname = window.location.hostname;
@@ -58,25 +60,122 @@ export function extractArticle() {
         // Normalize <img> tags in extracted HTML: resolve lazy-loaded and responsive
         // sources to the best real absolute src, drop tracking pixels, avatars and logos,
         // and strip noisy attributes so the background can fetch + embed them reliably.
+        // The best real source for an <img>: responsive candidates, then lazy-load
+        // attributes, then src, skipping placeholders. Null if there's nothing real.
+        const pickImageSrc = (img) => {
+            const attr = n => img.getAttribute(n);
+            const picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+            const sourceSets = picture
+                ? Array.from(picture.querySelectorAll('source')).map(s => s.getAttribute('srcset') || s.getAttribute('data-srcset'))
+                : [];
+            const lazy = attr('data-src') || attr('data-original') || attr('data-lazy-src') ||
+                attr('data-url') || attr('data-hi-res-src');
+
+            const src = bestFromSrcset(attr('srcset')) || bestFromSrcset(attr('data-srcset')) ||
+                sourceSets.map(bestFromSrcset).find(Boolean) ||
+                (isPlaceholder(lazy) ? null : lazy) ||
+                (isPlaceholder(attr('src')) ? null : attr('src'));
+            if (!src && /^data:image\//.test(attr('src') || '') && attr('src').length > 2000) {
+                return attr('src'); // a real inline image, not a placeholder
+            }
+            return src || null;
+        };
+
+        // Size-independent identity for an image URL, so "photo-768x512.jpg" and
+        // "photo.jpg" (or Wikipedia's "250px-photo.jpg") count as the same picture.
+        const imageKey = (src) => {
+            try {
+                const file = new URL(src, window.location.href).pathname.split('/').pop();
+                return decodeURIComponent(file).replace(/-\d+x\d+(?=\.\w+$)/, '').replace(/^\d+px-/, '').toLowerCase();
+            } catch (e) { return src; }
+        };
+
+        // Readability scores blocks by how much text they hold, so image-only
+        // blocks between the text (photo essays, full-bleed figures, galleries)
+        // are dropped. Walk the live page in order and put each dropped content
+        // image back after the last paragraph that made it into the article.
+        // Only images between the first and last matched paragraphs count, which
+        // keeps out bylines and author photos before the article and "related"
+        // thumbnails after it.
+        const rescueImages = (html) => {
+            try {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const BLOCKS = 'p, h1, h2, h3, h4, blockquote, li, pre';
+                const keyOf = el => (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+                const outBlocks = new Map();
+                doc.body.querySelectorAll(BLOCKS).forEach(el => {
+                    const k = keyOf(el);
+                    if (k.length >= 25 && !outBlocks.has(k)) outBlocks.set(k, el);
+                });
+                if (!outBlocks.size) return html;
+
+                const present = new Set();
+                doc.querySelectorAll('img').forEach(img => {
+                    const src = pickImageSrc(img);
+                    if (src) present.add(imageKey(src));
+                });
+
+                const isContentImage = (img) => {
+                    if (img.closest('nav, footer, aside, form, [role="navigation"], [role="contentinfo"]') || isChrome(img)) return false;
+                    const width = Math.max(img.getBoundingClientRect().width, img.naturalWidth || 0,
+                        parseInt(img.getAttribute('width') || '0', 10));
+                    return width >= 200;
+                };
+
+                // One pass over the live page: note every matched paragraph and every
+                // candidate image together with how many paragraphs preceded it.
+                let anchor = null, anchors = 0;
+                const found = [];
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+                for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+                    if (el.matches(BLOCKS)) {
+                        const match = outBlocks.get(keyOf(el));
+                        if (match) { anchor = match; anchors++; }
+                    } else if (el.tagName === 'IMG' && anchor && isContentImage(el)) {
+                        found.push({ img: el, anchor, seen: anchors });
+                    }
+                }
+
+                const insertAfter = new Map(); // anchor -> last node inserted after it
+                let rescued = 0;
+                for (const { img, anchor, seen } of found) {
+                    if (seen >= anchors || rescued >= 40) continue; // after the article's last paragraph
+                    const src = pickImageSrc(img);
+                    if (!src || present.has(imageKey(src))) continue;
+                    present.add(imageKey(src));
+
+                    const figure = doc.createElement('figure');
+                    const source = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : img;
+                    figure.appendChild(doc.importNode(source, true));
+                    const caption = img.closest('figure') && img.closest('figure').querySelector('figcaption');
+                    const captionText = caption ? caption.textContent.replace(/\s+/g, ' ').trim() : '';
+                    if (captionText && !doc.body.textContent.includes(captionText)) {
+                        const fc = doc.createElement('figcaption');
+                        fc.textContent = captionText;
+                        figure.appendChild(fc);
+                    }
+
+                    const block = anchor.closest('ul, ol, blockquote, pre') || anchor;
+                    const after = insertAfter.get(block) || block;
+                    after.after(figure);
+                    insertAfter.set(block, figure);
+                    rescued++;
+                }
+                if (rescued) console.log('[X4] Restored', rescued, 'image(s) Readability dropped');
+                return doc.body.innerHTML;
+            } catch (e) {
+                console.warn('[X4] rescueImages failed:', e);
+                return html;
+            }
+        };
+
         const normalizeImages = (html) => {
             try {
                 const doc = new DOMParser().parseFromString(html, 'text/html');
                 doc.querySelectorAll('img').forEach(img => {
                     const attr = n => img.getAttribute(n);
-                    const picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
-                    const sourceSets = picture
-                        ? Array.from(picture.querySelectorAll('source')).map(s => s.getAttribute('srcset') || s.getAttribute('data-srcset'))
-                        : [];
-                    const lazy = attr('data-src') || attr('data-original') || attr('data-lazy-src') ||
-                        attr('data-url') || attr('data-hi-res-src');
-
-                    let src = bestFromSrcset(attr('srcset')) || bestFromSrcset(attr('data-srcset')) ||
-                        sourceSets.map(bestFromSrcset).find(Boolean) ||
-                        (isPlaceholder(lazy) ? null : lazy) ||
-                        (isPlaceholder(attr('src')) ? null : attr('src'));
-                    if (!src && /^data:image\//.test(attr('src') || '') && attr('src').length > 2000) {
-                        src = attr('src'); // a real inline image, not a placeholder
-                    }
+                    let src = pickImageSrc(img);
                     if (!src || isChrome(img)) { img.remove(); return; }
 
                     // Drop tracking pixels and icons declared via width/height attributes
@@ -119,11 +218,16 @@ export function extractArticle() {
         };
 
         // Readability often leaves out the lead photo (it sits in the page header,
-        // above the article text). When the extracted body has no images at all,
-        // put the hero photo (or the og:image) back at the top so it isn't text-only.
+        // above the article text). Put the hero photo back at the top unless the
+        // article already includes it; when the body has no images at all and
+        // there's no hero, fall back to the og:image so it isn't text-only.
         const withLeadImage = (html, coverUrl) => {
-            if (/<img\b/i.test(html)) return html;
-            const lead = findHeroImage() || (coverUrl && { src: coverUrl, alt: '' });
+            const inBody = new Set((html.match(/<img\b[^>]*\ssrc="([^"]+)"/gi) || [])
+                .map(tag => imageKey(tag.replace(/.*\ssrc="([^"]+)".*/i, '$1').replace(/&amp;/g, '&'))));
+            const hero = findHeroImage();
+            let lead = null;
+            if (hero && !inBody.has(imageKey(hero.src))) lead = hero;
+            else if (!inBody.size && coverUrl) lead = { src: coverUrl, alt: '' };
             if (!lead) return html;
             const esc = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
             let src = lead.src;
@@ -303,10 +407,135 @@ export function extractArticle() {
             }
         }
 
+        // --- Truncated pages ("Continue reading" buttons, paywalls) ---
+
+        // Unambiguous "the rest of this article is behind this button" wording.
+        const EXPAND_STRONG = /^(continue reading|keep reading|read (the )?(full|whole|entire) (story|article|post|piece)|read the rest( of the (story|article|post))?|show (the )?(full|entire) (story|article|text|post)|(view|see) (the )?(full|entire) (story|article)|expand (the )?(full )?(story|article|post)|load (the )?(full|rest of the) (story|article))$/i;
+        // Generic wording, only trusted inside the article itself.
+        const EXPAND_WEAK = /^(read more|show more|see more|more)$/i;
+        // Never tap anything that could sign up, log in, pay or consent.
+        const EXPAND_BLOCKED = /subscri|sign ?(in|up)|log ?in|register|trial|member|premium|cookie|consent|newsletter|comment|repl(y|ies)/i;
+
+        const labelOf = el => (el.getAttribute('aria-label') || el.textContent || '')
+            .replace(/[\s›»→⌄▾▼↓…+]+/g, ' ').trim();
+
+        const findExpandButtons = (strongOnly) => {
+            const articleRoot = document.querySelector('[itemprop="articleBody"]') ||
+                document.querySelector('article') || document.querySelector('main');
+            return Array.from(document.querySelectorAll('button, [role="button"], a, summary')).filter(el => {
+                const label = labelOf(el);
+                if (!label || label.length > 45 || EXPAND_BLOCKED.test(label)) return false;
+                const strong = EXPAND_STRONG.test(label);
+                if (!strong && (strongOnly || !EXPAND_WEAK.test(label) || !articleRoot || !articleRoot.contains(el))) return false;
+                if (el.closest('nav, footer, [role="dialog"], [aria-modal="true"], [class*="comment" i], [id*="comment" i]')) return false;
+                // Links that go somewhere else would navigate away from the article
+                if (el.tagName === 'A') {
+                    const href = el.getAttribute('href') || '';
+                    if (href && !href.startsWith('#') && !href.startsWith('javascript:')) {
+                        try {
+                            const u = new URL(href, window.location.href);
+                            if (u.origin + u.pathname !== window.location.origin + window.location.pathname) return false;
+                        } catch (e) { return false; }
+                    }
+                }
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            });
+        };
+
+        // Wait until the page's visible text stops growing (max 3s); returns chars added.
+        const waitForTextToSettle = async (before) => {
+            const start = Date.now();
+            let last = before, stableSince = start;
+            while (Date.now() - start < 3000) {
+                await new Promise(r => setTimeout(r, 200));
+                const now = document.body.innerText.length;
+                if (now !== last) { last = now; stableSince = Date.now(); }
+                else if (Date.now() - stableSince >= 600) break;
+            }
+            return last - before;
+        };
+
+        // Tap "Continue reading"-style buttons (up to 3) so the full text is in the
+        // page before extracting. Returns the labels of the ones that added text.
+        const expandTruncated = async () => {
+            const expanded = [];
+            const tried = new Set();
+            for (let i = 0; i < 3; i++) {
+                const button = findExpandButtons(false).find(b => !tried.has(b));
+                if (!button) break;
+                tried.add(button);
+                const label = labelOf(button);
+                const before = document.body.innerText.length;
+                try { button.click(); } catch (e) { continue; }
+                const added = await waitForTextToSettle(before);
+                console.log(`[X4] Tapped "${label}": +${added} chars`);
+                if (added > 200) expanded.push(label);
+            }
+            return expanded;
+        };
+
+        // What the page says about itself in its structured data (JSON-LD):
+        // how long the article is and whether it's subscriber-only.
+        const getStructuredArticle = () => {
+            const info = { wordCount: null, free: null };
+            document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
+                let data;
+                try { data = JSON.parse(script.textContent); } catch (e) { return; }
+                const items = [].concat(data).flatMap(d => (d && d['@graph']) ? d['@graph'] : [d]);
+                items.forEach(item => {
+                    if (!item || typeof item !== 'object') return;
+                    if (!/Article|BlogPosting|Report/i.test([].concat(item['@type'] || []).join(' '))) return;
+                    const declared = parseInt(item.wordCount, 10);
+                    if (!info.wordCount && declared > 0) info.wordCount = declared;
+                    if (!info.wordCount && typeof item.articleBody === 'string' && item.articleBody.length > 500) {
+                        info.wordCount = item.articleBody.trim().split(/\s+/).length;
+                    }
+                    if (item.isAccessibleForFree === false || /^false$/i.test(String(item.isAccessibleForFree))) info.free = false;
+                });
+            });
+            return info;
+        };
+
+        const hasVisiblePaywall = () => Array.from(document.querySelectorAll(
+            '[class*="paywall" i], [id*="paywall" i], [class*="regwall" i], [class*="barrier" i], [id*="barrier" i], ' +
+            '[class*="piano" i], [id*="piano" i], [class*="subscriber-only" i], [class*="meter-wall" i]'
+        )).some(el => el.getBoundingClientRect().height > 40);
+
+        // Does the extracted text look like the whole article? Only warns on real
+        // evidence: far fewer words than the page declares, or a "Continue reading"
+        // button still on the page. A subscriber-only flag alone isn't enough
+        // (subscribers get the full text on the same page).
+        const assessCompleteness = (extractedWords, expanded) => {
+            const declared = getStructuredArticle();
+            const remaining = findExpandButtons(true).map(labelOf)[0] || null;
+            const short = declared.wordCount > 150 && extractedWords < declared.wordCount * 0.6;
+            const matchesDeclared = declared.wordCount > 0 && extractedWords >= declared.wordCount * 0.6;
+            // Subscriber-only and either a visible paywall or barely any text: a
+            // signed-in subscriber gets the full article, so neither shows up for them.
+            const paywalled = declared.free === false && !matchesDeclared &&
+                (hasVisiblePaywall() || extractedWords < 250);
+            let warning = null;
+            if (short) {
+                warning = `This page looks incomplete (${extractedWords.toLocaleString()} of ~${declared.wordCount.toLocaleString()} words).` +
+                    (remaining ? ` Tap "${remaining}" on the page, then reopen this.`
+                        : paywalled ? ' It looks subscriber-only; sign in to get the full text.' : '');
+            } else if (remaining) {
+                warning = `The page still shows a "${remaining}" button, so some text may be missing. Tap it on the page, then reopen this.`;
+            } else if (paywalled) {
+                warning = `This article looks subscriber-only and only ${extractedWords.toLocaleString()} words came through. Sign in to get the full text.`;
+            } else if (extractedWords < 150) {
+                warning = `Only ${extractedWords.toLocaleString()} words were found. This may be a preview, a sign-in or cookie page, or the article hasn't loaded yet.`;
+            }
+            return { extractedWords, declaredWords: declared.wordCount, expanded, warning };
+        };
+
         // --- STANDARD READABILITY ---
         // Check if Readability is available
         const hasReadability = typeof Readability !== 'undefined';
         console.log('[X4] Readability available:', hasReadability);
+
+        const expanded = await expandTruncated();
 
         let title = document.title;
         let author = '';
@@ -330,7 +559,7 @@ export function extractArticle() {
                 title = cleanTitle(article.title || document.title);
                 author = article.byline || article.siteName || '';
                 coverUrl = getMetaCover();
-                body = withLeadImage(normalizeImages(stripJunk(article.content)), coverUrl);
+                body = withLeadImage(normalizeImages(rescueImages(stripJunk(article.content))), coverUrl);
                 textContent = article.textContent;
                 wordCount = textContent.split(/\s+/).length;
 
@@ -362,6 +591,7 @@ export function extractArticle() {
                         coverUrl,
                         lang: getDocLang(),
                         wordCount,
+                        completeness: assessCompleteness(wordCount, expanded),
                         body,
                         rawText: textContent,
                         sourceUrl: window.location.href
@@ -413,6 +643,7 @@ export function extractArticle() {
                 coverUrl,
                 lang: getDocLang(),
                 wordCount,
+                completeness: assessCompleteness(wordCount, expanded),
                 body,
                 rawText: textContent,
                 sourceUrl: window.location.href

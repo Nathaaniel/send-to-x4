@@ -2,7 +2,7 @@
 
 A browser extension to send long-form articles from the web directly to your **Xteink X4** e-ink reader as clean EPUB files.
 
-> Status: **Stable (v1.1.1)** — Tested with Xteink X4
+> Status: **Stable (v1.2.0)** — Tested with Xteink X4
 >
 > Supports: **Chrome** • **Firefox** • **Edge**
 

@@ -158,6 +158,12 @@ body {
     margin-bottom: 16px;
 }
 
+.dup-warning.info-note {
+    color: #10b981;
+    background: rgba(16, 185, 129, 0.1);
+    border-color: rgba(16, 185, 129, 0.3);
+}
+
 /* Button Group */
 .button-group {
     display: flex;

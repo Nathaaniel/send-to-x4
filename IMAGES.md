@@ -33,6 +33,14 @@ optimized for the Xteink X4's 480×800 e-ink screen.
   that can't be re-encoded (e.g. SVG) is embedded only if it's already one of
   those, otherwise dropped.
 
+- **Images Readability drops** — Readability keeps blocks by how much text they
+  hold, so image-only blocks between paragraphs (photo essays, full-bleed
+  figures) get thrown away. After extraction, the live page is walked in order
+  and each dropped content image (≥200px wide) is put back after the last
+  paragraph that made it into the article, with its caption. Only images between
+  the article's first and last paragraphs count, so author photos and "related"
+  thumbnails stay out.
+
 - **Lead image** — Readability often leaves out the hero photo at the top of the
   page. If the extracted article has no images at all, the largest image near the
   top of the page (or else the `og:image`) is put back above the text.

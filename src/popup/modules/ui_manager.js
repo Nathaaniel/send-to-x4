@@ -18,6 +18,7 @@ export class UIManager {
             articleAuthor: document.getElementById('article-author'),
             articleWords: document.getElementById('article-words'),
             articleDuplicate: document.getElementById('article-duplicate'),
+            articleCompleteness: document.getElementById('article-completeness'),
             errorMessage: document.getElementById('error-message'),
             sendBtn: document.getElementById('send-btn'),
             downloadBtn: document.getElementById('download-btn'),
@@ -78,6 +79,29 @@ export class UIManager {
             this.elements.articleDuplicate.classList.add('hidden');
             this.elements.articleDuplicate.textContent = '';
         }
+
+        this.showCompleteness(article.completeness);
+    }
+
+    /**
+     * Warn when the extracted text looks cut short (a "Continue reading" button
+     * or paywall), or note that the page was expanded to get the full text.
+     */
+    showCompleteness(info) {
+        const el = this.elements.articleCompleteness;
+        if (!el) return;
+        el.classList.remove('info-note');
+        if (info?.warning) {
+            el.textContent = `⚠️ ${info.warning}`;
+        } else if (info?.expanded?.length) {
+            el.textContent = `Opened "${info.expanded[0]}" to get the full text.`;
+            el.classList.add('info-note');
+        } else {
+            el.classList.add('hidden');
+            el.textContent = '';
+            return;
+        }
+        el.classList.remove('hidden');
     }
 
     showDuplicateWarning(info) {
